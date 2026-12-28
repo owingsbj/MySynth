@@ -91,8 +91,8 @@ aaudio_data_callback_result_t callback(AAudioStream *stream, void *userData, voi
  * The JNI entry points
  ******************************/
 
-JNIEXPORT void* JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStart(JNIEnv* env, jobject obj, int jsampleRate,
-		jobject jbuffer, int jdesiredBufferSize, int jmaxBufferSize) {
+JNIEXPORT jlong JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStart(JNIEnv* env, jobject obj, jint jsampleRate,
+		jshortArray jbuffer, jint jdesiredBufferSize, jint jmaxBufferSize) {
 	aaudio_result_t result;
 	int i;
 	trace(">>nativeStart");
@@ -133,10 +133,10 @@ JNIEXPORT void* JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStart(
 	data->started = true;
 
 	trace("<<nativeStart");
-	return data;
+	return (jlong)(uintptr_t)data;
 }
 
-JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeSetAffinity(JNIEnv* env, jobject obj, int nCpu) {
+JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeSetAffinity(JNIEnv* env, jobject obj, jint nCpu) {
     trace(">>nativeSetAffinity ");
     int mask = 1 << nCpu;
     tracev("  nativeSetAffinity: Using mask %i", mask);
@@ -148,7 +148,11 @@ JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeSetAffi
     trace("<<nativeSetAffinity ");
 }
 
-JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStop(JNIEnv* env, jobject obj, struct JNIData* data) {
+JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStop(JNIEnv* env, jobject obj, jlong jniData) {
+	struct JNIData* data = (struct JNIData*)(uintptr_t)jniData;
+	if (data == NULL) {
+		return;
+	}
 	aaudio_result_t result;
 	trace(">>nativeStop");
 

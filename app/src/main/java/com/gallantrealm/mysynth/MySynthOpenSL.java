@@ -121,6 +121,7 @@ public final class MySynthOpenSL extends MySynth {
 			System.out.println("MySynthOpenSL.so has been loaded");
 		} catch (Throwable t) {
 			System.out.println("MySynthOpenSL.so failed to load");
+			throw new RuntimeException("Failed to load MySynthOpenSL native library", t);
 		}
 		int latency;
 

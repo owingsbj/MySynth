@@ -30,7 +30,13 @@ public abstract class MySynth {
 			// AAudio is available in 26, but not very stable on Samsung, so enable only on >=27.
 			// If it turns out to still be unstable for Samsung on 27, add a device test.
 			if (Build.VERSION.SDK_INT >= 27) {
-				return new MySynthAAudio(context, sampleRateReducer, nbuffers);
+				try {
+					return new MySynthAAudio(context, sampleRateReducer, nbuffers);
+				} catch (Throwable t) {
+					t.printStackTrace();
+					System.out.println("Falling back to MySynthOpenSL due to AAudio load failure: " + t.getMessage());
+					return new MySynthOpenSL(context, sampleRateReducer, nbuffers);
+				}
 			} else {
 				return new MySynthOpenSL(context, sampleRateReducer, nbuffers);
 			}

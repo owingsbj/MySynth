@@ -59,6 +59,7 @@ public final class MySynthAAudio extends MySynth {
 			System.out.println("MySynthAAudio.so has been loaded");
 		} catch (Throwable t) {
 			System.out.println("MySynthAAudio.so failed to load");
+			throw new RuntimeException("Failed to load MySynthAAudio native library", t);
 		}
 		int latency;
 
