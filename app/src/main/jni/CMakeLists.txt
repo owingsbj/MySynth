@@ -4,11 +4,12 @@ project("MySynth")
 
 # Note:  Later android ndk's don't build libraries compatible with
 # older libraries, so we're avoiding creating the MySynthOpenSL library.
-# Instead, a version linked with ndk version 19 is pre=built and
-# checked into jniLibs.  If you need to rebuild it, you should temporarily
-# downgrade to minsdk 19 but you'll also need to comment out
-# the building of MySynthAAudio (since the aaudio library was not
-# available in version 19.
+# Instead, a pre-built version is checked into jniLibs (built with NDK 23
+# targeting API 16 for 32-bit and API 21 for 64-bit, with 16 KB alignment
+# flags: -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384).
+# If you need to rebuild it, you can invoke the NDK clang compilers directly
+# with those flags, or temporarily downgrade minSdk and comment out
+# MySynthAAudio.
 #
 #add_library(
 #        MySynthOpenSL
@@ -36,4 +37,4 @@ target_link_libraries(
         ${log-lib}
         ${aaudio-lib})
 
-set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384")
