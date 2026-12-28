@@ -25,7 +25,9 @@ public final class MySynthOpenSL extends MySynth {
 
 	public final int RATE_DIVISOR;
 	public final int SAMPLE_RATE;
-	boolean isRunning = false;
+	volatile boolean isRunning = false;
+	boolean isStarted = false;
+	int sessionGeneration = 0;
 
 	int currentBuffer = 1;
 
@@ -63,8 +65,16 @@ public final class MySynthOpenSL extends MySynth {
 
 	public class SynthThread extends Thread {
 
+		final int generation;
+		volatile boolean stopped = false;
+
 		public SynthThread() {
+			this(sessionGeneration);
+		}
+
+		SynthThread(int generation) {
 			super("SynthThread");
+			this.generation = generation;
 		}
 
 		@Override
@@ -81,8 +91,8 @@ public final class MySynthOpenSL extends MySynth {
 			// not seeing performance change with setting affinity for opensl
 			nativeSetAffinity(Runtime.getRuntime().availableProcessors() - 1);
 			try {
-				while (isRunning) { // nativeEnqueue throttles this loop
-					play();
+				while (isRunning && !stopped) { // nativeEnqueue throttles this loop
+					play(this);
 				}
 			} catch (Exception e) {
 				System.out.println("SynthThread interrupted");
@@ -233,17 +243,58 @@ public final class MySynthOpenSL extends MySynth {
 
 	SynthThread synthThread;
 
+	private void stopSynthThread(boolean requestNativeStop) {
+		isRunning = false;
+		if (requestNativeStop) {
+			nativeRequestStop();
+		}
+		SynthThread thread = synthThread;
+		if (thread == null) {
+			return;
+		}
+		thread.stopped = true;
+		if (thread != Thread.currentThread()) {
+			thread.interrupt();
+			long deadlineNanos = System.nanoTime() + 1_000_000_000L;
+			boolean interrupted = false;
+			try {
+				while (thread.isAlive()) {
+					long remainingNanos = deadlineNanos - System.nanoTime();
+					if (remainingNanos <= 0) {
+						break;
+					}
+					long remainingMillis = (remainingNanos + 999_999L) / 1_000_000L;
+					try {
+						thread.join(remainingMillis);
+					} catch (InterruptedException e) {
+						interrupted = true;
+					}
+				}
+			} finally {
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		if (thread == Thread.currentThread() || !thread.isAlive()) {
+			synthThread = null;
+		}
+	}
+
 	@Override
-	public void start() throws Exception {
+	public synchronized void start() throws Exception {
 		System.out.println(">>MySynthOpenSL.start");
 		if (!isRunning) {
-			synthThread = new SynthThread();
+			stopSynthThread(false);
 			// Start up things on the native side
 			System.out.println("Calling nativeStart..");
 			int rc = nativeStart(SAMPLE_RATE, nativeBuffer1, nativeBuffer2, nativeBuffer3, nativeBuffer4, nativeBuffer5, nativeBuffer6, nativeBuffer7, nativeBuffer8, nativeBuffer9, nativeBuffer10, nbuffers, buffer1.length,
 					hasLowLatencySupport, Build.VERSION.SDK_INT);
 			if (rc == 0) {
 				System.out.println("nativeStart completed successfully");
+				sessionGeneration = nativeGetSessionGeneration();
+				synthThread = new SynthThread(sessionGeneration);
+				isStarted = true;
 				isRunning = true;
 				synthThread.start();
 				System.out.println("SynthThread started");
@@ -256,39 +307,37 @@ public final class MySynthOpenSL extends MySynth {
 	}
 
 	@Override
-	public void stop() {
+	public synchronized void stop() {
 		System.out.println(">>MySynthOpenSL.stop");
-		if (isRunning) {
-			isRunning = false;
-			try {
-				Thread.sleep(100); // give time for threads to stop running
-			} catch (InterruptedException e) {
+		if (isRunning || isStarted || synthThread != null) {
+			stopSynthThread(true);
+			System.out.println("synthThread stopped");
+			if (isStarted) {
+				System.out.println("Calling nativeStop..");
+				nativeStop();
+				isStarted = false;
+				System.out.println("nativeStop completed");
 			}
-			System.out.println("Calling nativeStop..");
-			nativeStop();
-			System.out.println("nativeStop completed");
-			synthThread.interrupt();
-			System.out.println("synthThread interrupted");
 		}
 		System.out.println("<<MySynthOpenSL.stop");
 	}
 
 	@Override
-	public void pause() {
+	public synchronized void pause() {
 		System.out.println(">>MySynthOpenSL.pause");
-		if (isRunning) {
-			isRunning = false;
-			synthThread.interrupt();
-			System.out.println("synthThread interrupted");
+		if (isRunning || synthThread != null) {
+			stopSynthThread(false);
+			System.out.println("synthThread stopped");
 		}
 		System.out.println("<<MySynthOpenSL.pause");
 	}
 
 	@Override
-	public void resume() {
+	public synchronized void resume() {
 		System.out.println(">>MySynthOpenSL.resume");
-		if (!isRunning) {
-			synthThread = new SynthThread();
+		if (!isRunning && isStarted) {
+			stopSynthThread(false);
+			synthThread = new SynthThread(sessionGeneration);
 			isRunning = true;
 			synthThread.start();
 			System.out.println("SynthThread started");
@@ -396,17 +445,28 @@ public final class MySynthOpenSL extends MySynth {
 
 	public native void nativeSetAffinity(int cpu);
 
+	public native void nativeRequestStop();
+
+	private native int nativeGetSessionGeneration();
+
 	public native void nativeEnqueue(int nBuffer);
+
+	private native void nativeEnqueueForSession(int nBuffer, int generation);
 
 	public native void nativeStop();
 
 	float[] output = new float[2];
 
 	public final void play() {
+		Thread current = Thread.currentThread();
+		play(current instanceof SynthThread ? (SynthThread) current : null);
+	}
+
+	private void play(SynthThread owner) {
 		try {
 			if (instrument != null && !instrument.isEditing() && (instrument.isSounding() || recording || replaying)) {
 				for (int i = 0; i < samplesPerBuff; i++) {
-					if (!isRunning) {
+					if (!isRunning || (owner != null && owner.stopped)) {
 						return;
 					}
 
@@ -515,8 +575,12 @@ public final class MySynthOpenSL extends MySynth {
 					nativeBuffer10.put(buffer10);
 				}
 
-				if (isRunning) {
-					nativeEnqueue(currentBuffer);
+				if (isRunning && (owner == null || !owner.stopped)) {
+					if (owner != null) {
+						nativeEnqueueForSession(currentBuffer, owner.generation);
+					} else {
+						nativeEnqueue(currentBuffer);
+					}
 				}
 
 				if (currentBuffer == nbuffers) {
