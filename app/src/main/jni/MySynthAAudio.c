@@ -1,7 +1,5 @@
 #include <stdlib.h>
-#include <sys/syscall.h>
 #include <pthread.h>
-#include <sched.h>
 #include <assert.h>
 #include <jni.h>
 #include <string.h>
@@ -134,18 +132,6 @@ JNIEXPORT jlong JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStart(
 
 	trace("<<nativeStart");
 	return (jlong)(uintptr_t)data;
-}
-
-JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeSetAffinity(JNIEnv* env, jobject obj, jint nCpu) {
-    trace(">>nativeSetAffinity ");
-    int mask = 1 << nCpu;
-    tracev("  nativeSetAffinity: Using mask %i", mask);
-    int syscallres = syscall(__NR_sched_setaffinity, gettid(), sizeof(mask), &mask);
-    if (syscallres)
-    {
-        trace("  nativeSetAffinity: Error in the syscall setaffinity");
-    }
-    trace("<<nativeSetAffinity ");
 }
 
 JNIEXPORT void JNICALL Java_com_gallantrealm_mysynth_MySynthAAudio_nativeStop(JNIEnv* env, jobject obj, jlong jniData) {

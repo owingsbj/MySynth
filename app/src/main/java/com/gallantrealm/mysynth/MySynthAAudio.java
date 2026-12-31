@@ -4,6 +4,7 @@ import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Arrays;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.media.AudioManager;
@@ -240,19 +241,18 @@ public final class MySynthAAudio extends MySynth {
 
 	public native long nativeStart(int sampleRate, short[] buffer, int desiredBufferSize, int maxBufferSize);
 
-	public native void nativeSetAffinity(int cpu);
-
 	public native void nativeStop(long jniData);
 
-	boolean firstTime = true;
+	volatile boolean firstTime = true;
 	float[] output = new float[2];
 
 	public final void playerCallback(int numFrames) {
 		if (firstTime) {
 			Thread.currentThread().setName("AAudioCallbackThread");
+			int myTid = android.os.Process.myTid();
 			// shouldn't be needed as AAudio gives thread max priority, but it has been reported as running on slow cores
 			// so hopefully this helps
-			int myPriority = android.os.Process.getThreadPriority(android.os.Process.myTid());
+			int myPriority = android.os.Process.getThreadPriority(myTid);
 			System.out.println("playerCallback thread priority is " + myPriority);
 			if (myPriority > -19) {
 				// Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
@@ -261,9 +261,8 @@ public final class MySynthAAudio extends MySynth {
 				} catch (SecurityException e) {
 					e.printStackTrace();
 				}
-				myPriority = android.os.Process.getThreadPriority(android.os.Process.myTid());
+				myPriority = android.os.Process.getThreadPriority(myTid);
 				System.out.println("playerCallback adjusted thread priority is " + myPriority);
-				nativeSetAffinity(Runtime.getRuntime().availableProcessors() - 1);
 			}
 			firstTime = false;
 		}
@@ -312,9 +311,9 @@ public final class MySynthAAudio extends MySynth {
 
 				}
 			} else { // no instrument or no module sounding.. saving some cpu
-				int bufsize = buffer.length;
-				for (int i = 0; i < bufsize; i++) {
-					buffer[i] = (short) 0;
+				int numSamples = Math.min(numFrames * 2, buffer.length);
+				if (numSamples > 0) {
+					Arrays.fill(buffer, 0, numSamples, (short) 0);
 				}
 			}
 		} catch (Throwable e) { // can happen due to instrument changes
