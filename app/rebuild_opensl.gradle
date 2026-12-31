@@ -1,0 +1,155 @@
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+def openSlSourceFile = file('src/main/jni/MySynthOpenSL.c')
+def openSlJavaFile = file('src/main/java/com/gallantrealm/mysynth/MySynthOpenSL.java')
+def openSlJniLibsDir = file('src/main/jniLibs')
+def openSlTargets = [
+    'arm64-v8a'  : 'aarch64-linux-android21-clang',
+    'armeabi-v7a': 'armv7a-linux-androideabi16-clang',
+    'x86'        : 'i686-linux-android16-clang',
+    'x86_64'     : 'x86_64-linux-android21-clang',
+]
+def openSlCompileFlags = [
+    '-shared', '-fPIC', '-O2', '-Wall',
+    '-Wl,-soname,libMySynthOpenSL.so',
+    '-Wl,-z,max-page-size=16384',
+    '-Wl,-z,common-page-size=16384',
+]
+def openSlLinkLibs = ['-llog', '-lOpenSLES']
+
+tasks.register('rebuildOpenSL') {
+    group = 'build'
+    description = 'Rebuilds prebuilt libMySynthOpenSL.so binaries for all ABIs using the configured NDK.'
+
+    inputs.file(openSlSourceFile)
+    inputs.property('targets', openSlTargets)
+    inputs.property('compileFlags', openSlCompileFlags)
+    inputs.property('linkLibs', openSlLinkLibs)
+    inputs.property('ndkVersion', project.android.ndkVersion)
+    outputs.files(openSlTargets.keySet().collect { abi ->
+        file("${openSlJniLibsDir}/${abi}/libMySynthOpenSL.so")
+    })
+
+    doLast {
+        def ndkDir = project.android.ndkDirectory
+        if (ndkDir == null || !ndkDir.exists()) {
+            throw new GradleException(
+                "NDK directory not found (configured ndkVersion '${project.android.ndkVersion}'). " +
+                'Install it via Android Studio SDK Manager.'
+            )
+        }
+
+        def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+        def hostTag
+        def cmdExt = ''
+        def exeExt = ''
+        if (osName.contains('mac') || osName.contains('darwin')) {
+            hostTag = 'darwin-x86_64'
+        } else if (osName.contains('linux')) {
+            hostTag = 'linux-x86_64'
+        } else if (osName.contains('win')) {
+            hostTag = 'windows-x86_64'
+            cmdExt = '.cmd'
+            exeExt = '.exe'
+        } else {
+            throw new GradleException("Unsupported host OS for NDK prebuilt toolchain: ${osName}")
+        }
+
+        def ndkBin = new File(ndkDir, "toolchains/llvm/prebuilt/${hostTag}/bin")
+        if (!ndkBin.exists()) {
+            throw new GradleException("NDK toolchain bin directory not found: ${ndkBin.absolutePath}")
+        }
+
+        // Derive expected JNI symbols from native method declarations in MySynthOpenSL.java
+        def javaText = openSlJavaFile.getText('UTF-8')
+        def expectedSymbols = (javaText =~ /(?m)\bnative\s+[\w<>\[\]]+\s+(\w+)\s*\(/)
+            .collect { match -> "Java_com_gallantrealm_mysynth_MySynthOpenSL_${match[1]}".toString() }
+            .unique()
+        if (expectedSymbols.isEmpty()) {
+            throw new GradleException("No native method declarations found in ${openSlJavaFile.absolutePath}")
+        }
+
+        def runCmd = { List<String> cmd ->
+            def proc = cmd.execute()
+            def outBuf = new StringBuffer()
+            def errBuf = new StringBuffer()
+            proc.waitForProcessOutput(outBuf, errBuf)
+            return [exit: proc.exitValue(), out: outBuf.toString(), err: errBuf.toString()]
+        }
+
+        def nmTool = new File(ndkBin, "llvm-nm${exeExt}")
+        def readelfTool = new File(ndkBin, "llvm-readelf${exeExt}")
+
+        openSlTargets.each { abi, compilerBase ->
+            def compiler = new File(ndkBin, "${compilerBase}${cmdExt}")
+            if (!compiler.exists()) {
+                throw new GradleException("NDK compiler not found for ${abi}: ${compiler.absolutePath}")
+            }
+
+            def abiDir = new File(openSlJniLibsDir, abi)
+            abiDir.mkdirs()
+            def outFile = new File(abiDir, 'libMySynthOpenSL.so')
+            def tmpFile = new File(abiDir, 'libMySynthOpenSL.so.tmp')
+            try {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+                logger.lifecycle("Rebuilding ${abi} (${compiler.name}) -> ${outFile}")
+                def buildCmd = [compiler.absolutePath] + openSlCompileFlags + [
+                    '-o', tmpFile.absolutePath,
+                    openSlSourceFile.absolutePath,
+                ] + openSlLinkLibs
+                def buildRes = runCmd(buildCmd)
+                if (buildRes.out) logger.lifecycle(buildRes.out)
+                if (buildRes.err) logger.warn(buildRes.err)
+                if (buildRes.exit != 0) {
+                    throw new GradleException("Failed to build ${abi} (exit ${buildRes.exit})")
+                }
+
+                // Verify all declared JNI symbols are exported
+                def nmRes = runCmd([nmTool.absolutePath, '-D', '--defined-only', tmpFile.absolutePath])
+                if (nmRes.exit != 0) {
+                    throw new GradleException("llvm-nm failed for ${abi}: ${nmRes.err}")
+                }
+                def definedSymbols = nmRes.out.readLines()
+                    .findAll { it.trim() }
+                    .collect { it.tokenize().last() } as Set
+                def missingSymbols = expectedSymbols.findAll { !definedSymbols.contains(it) }
+                if (!missingSymbols.isEmpty()) {
+                    throw new GradleException(
+                        "Missing JNI symbol(s) in ${abi}: ${missingSymbols.join(', ')}\n" +
+                        "llvm-nm output:\n${nmRes.out}"
+                    )
+                }
+
+                // Verify 16 KB ELF LOAD segment alignment
+                def reRes = runCmd([readelfTool.absolutePath, '-l', tmpFile.absolutePath])
+                if (reRes.exit != 0) {
+                    throw new GradleException("llvm-readelf failed for ${abi}: ${reRes.err}")
+                }
+                def loadLines = reRes.out.readLines().findAll { it.trim().startsWith('LOAD') }
+                if (loadLines.isEmpty() || !loadLines.every { it.trim().endsWith('0x4000') }) {
+                    throw new GradleException("Unexpected LOAD alignment in ${abi}: ${loadLines}")
+                }
+
+                try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        outFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                logger.lifecycle("  OK: ${abi} (${outFile.length()} bytes, ${expectedSymbols.size()} JNI symbols, 16 KB aligned)")
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        }
+    }
+}

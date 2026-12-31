@@ -7,9 +7,9 @@ project("MySynth")
 # Instead, a pre-built version is checked into jniLibs (built with NDK 23
 # targeting API 16 for 32-bit and API 21 for 64-bit, with 16 KB alignment
 # flags: -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384).
-# If you need to rebuild it, you can invoke the NDK clang compilers directly
-# with those flags, or temporarily downgrade minSdk and comment out
-# MySynthAAudio.
+# If you need to rebuild it, run:
+#   ./gradlew :app:rebuildOpenSL
+# (defined in app/rebuild_opensl.gradle).
 #
 #add_library(
 #        MySynthOpenSL
