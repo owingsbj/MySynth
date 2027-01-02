@@ -748,6 +748,7 @@ public class ModelByteBuffer {
 		}
 		root.buffer = null;
 		shortbuffer = null;
+		mappedBytebuffer = null;
 		if (bytebuffer != null && bytebuffer.isDirect()) {
 			destroyDirectByteBuffer(bytebuffer);
 			bytebuffer = null;
@@ -758,34 +759,28 @@ public class ModelByteBuffer {
 	 * Invoke the private method "free" to destroy the direct byte buffer on Android
 	 */
 	public void destroyDirectByteBuffer(ByteBuffer directByteBuffer) {
+		if (directByteBuffer == null) {
+			return;
+		}
 		try {
-			try {
-				Method directByteBufferFreeMethod = directByteBuffer.getClass().getMethod("free");
-				directByteBufferFreeMethod.setAccessible(true);
-				directByteBufferFreeMethod.invoke(directByteBuffer);
-			} catch (Exception e) {
-				Field cleanerField = directByteBuffer.getClass().getDeclaredField("cleaner");
-				cleanerField.setAccessible(true);
-				Object cleaner = cleanerField.get(directByteBuffer);
-				if (cleaner != null) {
-					System.out.println("Cleaner class is " + cleaner.getClass().getName());
-					System.out.println("Methods:");
-					for (Method method : cleaner.getClass().getMethods()) {
-						System.out.println("  " + method.getName());
-					}
-
-					Method cleanMethod = cleaner.getClass().getMethod("clean");
-					cleanMethod.setAccessible(true);
-					cleanMethod.invoke(cleaner);
-				} else {
-					System.out.println("COULDN'T FIND A WAY TO FREE A NATIVE BUFFER, OH WELL..");
-//					Method directByteBufferFreeMethod = directByteBuffer.getClass().getMethod("finalize");
-//					directByteBufferFreeMethod.setAccessible(true);
-//					directByteBufferFreeMethod.invoke(directByteBuffer);
-				}
+			Method directByteBufferFreeMethod = directByteBuffer.getClass().getMethod("free");
+			directByteBufferFreeMethod.setAccessible(true);
+			directByteBufferFreeMethod.invoke(directByteBuffer);
+			return;
+		} catch (Exception ignored) {
+			// "free" is not available on this runtime; try "cleaner" next.
+		}
+		try {
+			Field cleanerField = directByteBuffer.getClass().getDeclaredField("cleaner");
+			cleanerField.setAccessible(true);
+			Object cleaner = cleanerField.get(directByteBuffer);
+			if (cleaner != null) {
+				Method cleanMethod = cleaner.getClass().getMethod("clean");
+				cleanMethod.setAccessible(true);
+				cleanMethod.invoke(cleaner);
 			}
-		} catch (Exception e) {
-			e.printStackTrace();
+		} catch (Exception ignored) {
+			// Modern Android ART lacks "free" and "cleaner"; GC reclaims direct buffers automatically.
 		}
 	}
 
